@@ -89,6 +89,7 @@ extension PlayerFeature {
 
     func resetState(_ state: inout State) {
         state.isReady = false
+        state.isPictureInPictureActive = false
         state.error = nil
         state.nextTimer = nil
         state.subtitlesOptions = []

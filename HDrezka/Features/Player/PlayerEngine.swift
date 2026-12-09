@@ -6,8 +6,8 @@ import Kingfisher
 import MediaPlayer
 import SwiftUI
 
-enum PlayerEvent: Sendable {
-    enum RemoteCommand: Sendable {
+enum PlayerEvent {
+    enum RemoteCommand {
         case play
         case pause
         case togglePlayPause
@@ -34,7 +34,7 @@ enum PlayerEvent: Sendable {
     case remote(RemoteCommand)
 }
 
-struct SubtitleOption: Equatable, Hashable, Identifiable, Sendable {
+struct SubtitleOption: Equatable, Hashable, Identifiable {
     let tag: String
     let displayName: String
 
@@ -46,7 +46,7 @@ struct SubtitleOption: Equatable, Hashable, Identifiable, Sendable {
 @Observable
 @MainActor
 final class PlayerEngine {
-    struct Configuration: Sendable {
+    struct Configuration {
         let urls: [URL]
         let subtitles: [MovieSubtitles]
         let title: String
@@ -60,7 +60,7 @@ final class PlayerEngine {
         let rate: Float
     }
 
-    enum TrackCommandMode: Sendable {
+    enum TrackCommandMode {
         case none
         case episodes(hasPrevious: Bool, hasNext: Bool)
         case seeking
@@ -79,7 +79,7 @@ final class PlayerEngine {
     @ObservationIgnored private let remoteCommandCenter = MPRemoteCommandCenter.shared()
     @ObservationIgnored private let routeDetector = AVRouteDetector()
     @ObservationIgnored private let glowRenderer = GlowRenderer()
-    @ObservationIgnored private(set) lazy var pipController = AVPictureInPictureController(playerLayer: playerLayer)
+    @ObservationIgnored private(set) var pipController: AVPictureInPictureController?
 
     @ObservationIgnored private var continuation: AsyncStream<PlayerEvent>.Continuation?
     @ObservationIgnored private var observations: [Task<Void, Never>] = []
@@ -159,18 +159,6 @@ final class PlayerEngine {
 
         observe(currentItem.publisher(for: \.error).compactMap(\.self)) { $0.yield(.failed(handleError($1))) }
 
-        if let pipController {
-            observe(pipController.publisher(for: \.isPictureInPictureActive)) { continuation, isActive in
-                if !isActive, let window = Windows.player.window {
-                    window.makeKeyAndOrderFront(nil)
-                }
-
-                continuation.yield(.pictureInPictureActive(isActive))
-            }
-
-            observe(pipController.publisher(for: \.isPictureInPicturePossible)) { $0.yield(.pictureInPicturePossible($1)) }
-        }
-
         observations.append(Task { [weak self, notificationCenter] in
             for await _ in notificationCenter.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: currentItem) {
                 self?.continuation?.yield(.didPlayToEnd)
@@ -201,8 +189,23 @@ final class PlayerEngine {
         player.volume = configuration.volume
         player.isMuted = configuration.isMuted
 
+        playerLayer.player = player
+        let pipController = AVPictureInPictureController(playerLayer: playerLayer)
+        self.pipController = pipController
+
+        if let pipController {
+            observe(pipController.publisher(for: \.isPictureInPictureActive)) { continuation, isActive in
+                if !isActive, let window = Windows.player.window {
+                    window.makeKeyAndOrderFront(nil)
+                }
+
+                continuation.yield(.pictureInPictureActive(isActive))
+            }
+
+            observe(pipController.publisher(for: \.isPictureInPicturePossible)) { $0.yield(.pictureInPicturePossible($1)) }
+        }
+
         withAnimation(.easeInOut) {
-            playerLayer.player = player
             self.player = player
         }
 
@@ -248,10 +251,12 @@ final class PlayerEngine {
             }
         }
 
+        pipController?.stopPictureInPicture()
         playerLayer.player?.pause()
         playerLayer.player?.replaceCurrentItem(with: nil)
 
         withAnimation(.easeInOut) {
+            pipController = nil
             playerLayer.player = nil
             player = nil
             glow = nil

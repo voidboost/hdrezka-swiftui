@@ -5388,7 +5388,7 @@
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "(% @ місце)"
+            "value" : "(%@ місце)"
           }
         }
       }

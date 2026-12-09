@@ -177,23 +177,23 @@ struct AppFeature {
                 }
 
             case .presentCrashReportingAlert:
-                state.alert = AlertState {
-                    TextState("key.crash.title")
-                } actions: {
-                    ButtonState(action: .openURL(Const.github.appending(path: "issues/new", directoryHint: .notDirectory))) {
-                        TextState("key.crash.issue")
-                    }
+                state.alert = AlertState(
+                    title: { TextState("key.crash.title") },
+                    actions: {
+                        ButtonState(action: .openURL(Const.github.appending(path: "issues/new", directoryHint: .notDirectory))) {
+                            TextState("key.crash.issue")
+                        }
 
-                    ButtonState(action: .openURL(Const.telegram)) {
-                        TextState("key.crash.telegram")
-                    }
+                        ButtonState(action: .openURL(Const.telegram)) {
+                            TextState("key.crash.telegram")
+                        }
 
-                    ButtonState(role: .cancel) {
-                        TextState("key.crash.later")
-                    }
-                } message: {
-                    TextState("key.crash.message")
-                }
+                        ButtonState(role: .cancel) {
+                            TextState("key.crash.later")
+                        }
+                    },
+                    message: { TextState("key.crash.message") },
+                )
 
                 return .none
 
