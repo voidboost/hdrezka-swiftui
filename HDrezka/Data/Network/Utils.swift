@@ -127,9 +127,7 @@ extension Optional {
         columnNumber: Int = #column,
     ) throws -> Wrapped {
         guard let self else {
-            let error = HDrezkaError.null(functionName, lineNumber, columnNumber)
-            recordToCrashlytics(error)
-            throw error
+            throw HDrezkaError.null(functionName, lineNumber, columnNumber)
         }
 
         return self

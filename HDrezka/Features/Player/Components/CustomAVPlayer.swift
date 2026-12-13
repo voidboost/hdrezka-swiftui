@@ -37,6 +37,7 @@ private final class PlaylistResourceLoader: NSObject, AVAssetResourceLoaderDeleg
     private let fragmentsScheme = "fragmentsm3u8"
     private let subtitlesScheme = "subtitlesm3u8"
     private let extInfPrefix = "#EXTINF:"
+    private let streamInfPrefix = "#EXT-X-STREAM-INF:"
 
     private let urls: [URL]
     private let subtitles: [MovieSubtitles]
@@ -73,21 +74,75 @@ private final class PlaylistResourceLoader: NSObject, AVAssetResourceLoaderDeleg
             .validate(statusCode: 200 ..< 400)
             .interceptor(FallbackInterceptor(urls: urls))
             .responseString(queue: queue) { [weak self] response in
-                guard let self,
-                      let string = response.value,
-                      let url = response.request?.url,
+                guard let self, !request.isCancelled else { return }
+
+                guard let string = response.value,
+                      let url = response.response?.url ?? response.request?.url,
                       !string.isEmpty,
                       response.error == nil
                 else {
-                    request.finishLoading(with: response.error)
+                    request.finishLoading(with: response.error ?? URLError(.zeroByteResource))
                     return
                 }
 
-                processPlaylist(string, url)
-                finishRequestWithMainPlaylist(request)
+                resolveMediaPlaylist(string, url: url) { [weak self] result in
+                    guard let self, !request.isCancelled else { return }
+
+                    switch result {
+                    case let .success((playlist, playlistURL)):
+                        processPlaylist(playlist, playlistURL)
+                        finishRequestWithMainPlaylist(request)
+                    case let .failure(error):
+                        request.finishLoading(with: error)
+                    }
+                }
             }
 
         return true
+    }
+
+    private func resolveMediaPlaylist(_ string: String, url: URL, depth: Int = 0, completion: @escaping @Sendable (Result<(String, URL), any Error>) -> Void) {
+        guard let variantURL = bestVariant(in: string, baseURL: url) else {
+            completion(.success((string, url)))
+            return
+        }
+
+        guard depth < 2 else {
+            completion(.failure(URLError(.cannotParseResponse)))
+            return
+        }
+
+        _ = session.request(variantURL, method: .get, headers: [.userAgent(Const.userAgent)])
+            .validate(statusCode: 200 ..< 400)
+            .responseString(queue: queue) { [weak self] response in
+                guard let self else { return }
+
+                guard let string = response.value, !string.isEmpty, response.error == nil else {
+                    completion(.failure(response.error ?? URLError(.zeroByteResource)))
+                    return
+                }
+
+                resolveMediaPlaylist(string, url: response.response?.url ?? variantURL, depth: depth + 1, completion: completion)
+            }
+    }
+
+    private func bestVariant(in playlist: String, baseURL: URL) -> URL? {
+        var best: (bandwidth: Int, url: URL)?
+        var pendingBandwidth: Int?
+
+        for line in playlistLines(playlist) {
+            if line.hasPrefix(streamInfPrefix) {
+                pendingBandwidth = line.firstMatch(of: #/(?:^|[:,])BANDWIDTH=(\d+)/#).flatMap { Int($0.1) } ?? 0
+            } else if !line.hasPrefix("#"), let bandwidth = pendingBandwidth {
+                pendingBandwidth = nil
+
+                if let url = URL(string: line, relativeTo: baseURL)?.absoluteURL, bandwidth > best?.bandwidth ?? -1 {
+                    best = (bandwidth, url)
+                }
+            }
+        }
+
+        return best?.url
     }
 
     private func handleFragments(_ request: AVAssetResourceLoadingRequest) -> Bool {
@@ -116,31 +171,39 @@ private final class PlaylistResourceLoader: NSObject, AVAssetResourceLoaderDeleg
     }
 
     private func processPlaylist(_ string: String, _ url: URL) {
-        let lines = string.components(separatedBy: .newlines).filter { !$0.isEmpty }
-        var newLines = [String]()
-        var iterator = lines.makeIterator()
-        let baseURL = url.pathExtension.isEmpty ? url : url.deletingLastPathComponent()
+        var duration = 0.0
 
-        playlistDuration = 0.0
+        let newLines = playlistLines(string).map { line in
+            if line.hasPrefix(extInfPrefix) {
+                duration += getDuration(line)
 
-        while let line = iterator.next() {
-            newLines.append(line)
-
-            if line.hasPrefix(extInfPrefix), let nextLine = iterator.next() {
-                playlistDuration += getDuration(line)
-                newLines.append(URL(string: nextLine, relativeTo: baseURL)?.absoluteString ?? nextLine)
+                return line
+            } else if line.hasPrefix("#") {
+                return line.replacing(#/([:,])URI="([^"]*)"/#) { match in
+                    "\(match.1)URI=\"\(resolve(String(match.2), against: url))\""
+                }
+            } else {
+                return resolve(line, against: url)
             }
         }
 
+        playlistDuration = duration
         m3u8Data = newLines.joined(separator: "\n").data(using: .utf8)
     }
 
+    private func playlistLines(_ playlist: String) -> [String] {
+        playlist
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func resolve(_ uri: String, against baseURL: URL) -> String {
+        URL(string: uri, relativeTo: baseURL)?.absoluteString ?? uri
+    }
+
     private func getDuration(_ line: String) -> Double {
-        let parts = line.components(separatedBy: ":").filter { !$0.isEmpty }
-
-        guard parts.count > 1 else { return 0.0 }
-
-        return Double(parts[1].dropLast()) ?? 0.0
+        Double(line.dropFirst(extInfPrefix.count).prefix { $0 != "," }.trimmingCharacters(in: .whitespaces)) ?? 0.0
     }
 
     private func finishRequestWithMainPlaylist(_ request: AVAssetResourceLoadingRequest) {
@@ -170,7 +233,7 @@ private final class PlaylistResourceLoader: NSObject, AVAssetResourceLoaderDeleg
         #EXT-X-MEDIA-SEQUENCE:1
         #EXT-X-PLAYLIST-TYPE:VOD
         #EXT-X-ALLOW-CACHE:NO
-        #EXT-X-TARGETDURATION:\(Int(duration))
+        #EXT-X-TARGETDURATION:\(max(Int(duration.rounded(.up)), 1))
         #EXTINF:\(String(format: "%.3f", duration)), no desc
         \(subtitles.link)
         #EXT-X-ENDLIST

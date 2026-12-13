@@ -110,7 +110,7 @@ class Const {
                 create: true,
             )
 
-            return applicationSupportDirectory.appending(path: "HDrezka.db", directoryHint: .notDirectory).absoluteString
+            return applicationSupportDirectory.appending(path: "HDrezka.db", directoryHint: .notDirectory).path(percentEncoded: false)
         }
     }
 }

@@ -131,10 +131,12 @@ private extension Session {
     }
 
     func aria2<D: Decodable & Sendable>(_ body: some Encodable & Sendable) async throws -> D {
-        let data = try await request(Aria2Service(body: JSONEncoder().encode(body)))
-            .serializingData()
-            .value
+        try await handlingErrors {
+            let data = try await request(Aria2Service(body: JSONEncoder().encode(body)))
+                .serializingData()
+                .value
 
-        return try JSONDecoder().decode(D.self, from: data)
+            return try JSONDecoder().decode(D.self, from: data)
+        }
     }
 }
