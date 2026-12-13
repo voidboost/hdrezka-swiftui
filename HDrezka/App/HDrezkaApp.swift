@@ -10,7 +10,7 @@ import UserNotifications
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
-    private nonisolated let updateNotificationIdentifier = "UpdateCheck".base64Decoded
+    private nonisolated let updateNotificationIdentifier = "UpdateCheck".base64Encoded
     var updaterController: SPUStandardUpdaterController!
 
     @SharedReader(.hasDownloads) private var hasDownloads

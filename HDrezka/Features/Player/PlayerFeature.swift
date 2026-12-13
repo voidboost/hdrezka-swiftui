@@ -50,6 +50,7 @@ struct PlayerFeature {
         var isMaskLocked = false
         var pendingSeek: Double?
         var playsAfterSetup = true
+        var failedTrack: Track?
 
         init(data: PlayerData) {
             poster = data.details.poster
@@ -116,6 +117,11 @@ struct PlayerFeature {
                 .none
             }
         }
+    }
+
+    struct Track: Equatable {
+        let season: MovieSeason
+        let episode: MovieEpisode
     }
 
     enum MoveDirection {
@@ -328,7 +334,8 @@ struct PlayerFeature {
 
                 return setup(&state, seek: nil, isPlaying: true)
 
-            case let .trackLoaded(_, _, .failure(error)):
+            case let .trackLoaded(season, episode, .failure(error)):
+                state.failedTrack = Track(season: season, episode: episode)
                 state.error = EquatableError(error)
 
                 return .none
@@ -399,6 +406,10 @@ struct PlayerFeature {
                 return perform { $0.pause() }
 
             case .retryTapped:
+                if let track = state.failedTrack {
+                    return switchTrack(to: track.season, track.episode, &state)
+                }
+
                 resetState(&state)
 
                 return setup(&state, seek: nil, isPlaying: true)

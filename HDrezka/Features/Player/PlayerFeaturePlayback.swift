@@ -4,7 +4,14 @@ import SwiftUI
 
 extension PlayerFeature {
     func setup(_ state: inout State, seek: Double?, isPlaying: Bool) -> Effect<Action> {
-        guard let urls = state.movie.getClosestTo(quality: state.quality)?.compactMap(\.hls), !urls.isEmpty else { return .none }
+        guard let urls = state.movie.getClosestTo(quality: state.quality)?.compactMap(\.hls), !urls.isEmpty else {
+            state.error = EquatableError(HDrezkaError.unknown)
+
+            return .merge(
+                .cancel(id: CancelID.engine),
+                perform { $0.reset() },
+            )
+        }
 
         state.pendingSeek = seek
         state.playsAfterSetup = isPlaying
@@ -88,6 +95,7 @@ extension PlayerFeature {
     }
 
     func resetState(_ state: inout State) {
+        state.failedTrack = nil
         state.isReady = false
         state.isPictureInPictureActive = false
         state.error = nil
