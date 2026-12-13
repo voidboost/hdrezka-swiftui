@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import SwiftUI
+import ThinkingOrbsKit
 
 struct CommentsView: View {
     @Bindable var store: StoreOf<CommentsFeature>
@@ -94,7 +95,7 @@ struct CommentsView: View {
                     }
                     .scrollIndicators(.visible, axes: .vertical)
                 } else {
-                    ProgressView()
+                    ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
                 }
 
                 Button {

@@ -1,6 +1,7 @@
 import AVFoundation
 import Kingfisher
 import SwiftUI
+import ThinkingOrbsKit
 
 struct SliderWithTextView<T: BinaryFloatingPoint>: View {
     @Binding var value: T
@@ -117,7 +118,7 @@ struct SliderWithTextView<T: BinaryFloatingPoint>: View {
                             KFImage
                                 .url(URL(string: imageUrl))
                                 .placeholder {
-                                    ProgressView().scaleEffect(0.75)
+                                    ThinkingOrb(state: .connecting, size: .px20, displaySize: 24)
                                 }
                                 .resizable()
                                 .cropping(rect: frame)

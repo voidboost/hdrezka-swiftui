@@ -1,5 +1,6 @@
 import Kingfisher
 import SwiftUI
+import ThinkingOrbsKit
 
 struct ImageView: View {
     private let url: URL
@@ -14,7 +15,7 @@ struct ImageView: View {
         KFImage
             .url(url)
             .placeholder {
-                ProgressView()
+                ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
             }
             .resizable()
             .loadTransition(.blurReplace(.downUp), animation: .bouncy)

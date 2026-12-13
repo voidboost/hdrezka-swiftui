@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import SwiftUI
+import ThinkingOrbsKit
 
 struct BookmarksListView: View {
     @Environment(StoreOf<BookmarksFeature>.self) private var store
@@ -139,7 +140,7 @@ struct BookmarksListView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(18)
             } else if store.bookmarks.isLoading {
-                ProgressView()
+                ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(18)
             }

@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import FirebaseAnalytics
 import SwiftUI
+import ThinkingOrbsKit
 
 struct SeriesUpdatesSheetView: View {
     let store: StoreOf<SeriesUpdatesFeature>
@@ -66,7 +67,7 @@ struct SeriesUpdatesSheetView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
-                    ProgressView()
+                    ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }

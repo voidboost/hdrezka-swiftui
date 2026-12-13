@@ -1,6 +1,7 @@
 import AVKit
 import ComposableArchitecture
 import SwiftUI
+import ThinkingOrbsKit
 
 struct MiddleControlsView: View {
     @Environment(StoreOf<PlayerFeature>.self) private var store
@@ -23,7 +24,7 @@ struct MiddleControlsView: View {
             Spacer()
 
             if store.isLoading {
-                ProgressView()
+                ThinkingOrb(state: .composing, size: .px64, displaySize: 48)
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
             } else {
                 Button {

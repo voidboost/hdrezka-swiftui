@@ -3,6 +3,7 @@ import FirebaseAnalytics
 import Flow
 import Pow
 import SwiftUI
+import ThinkingOrbsKit
 
 struct BookmarksSheetView: View {
     @Bindable var store: StoreOf<BookmarksSheetFeature>
@@ -107,7 +108,7 @@ struct BookmarksSheetView: View {
                         .cardStyle()
                     }
                 } else {
-                    ProgressView()
+                    ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }

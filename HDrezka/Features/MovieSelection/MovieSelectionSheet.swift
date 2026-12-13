@@ -1,6 +1,7 @@
 import ComposableArchitecture
 import Dependencies
 import SwiftUI
+import ThinkingOrbsKit
 
 struct MovieSelectionSheet<Actions: View>: View {
     @Bindable var store: StoreOf<MovieSelectionFeature>
@@ -153,7 +154,7 @@ struct MovieSelectionSheet<Actions: View>: View {
                 }
             }
         } else {
-            ProgressView()
+            ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
         }
     }
 }

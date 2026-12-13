@@ -2,6 +2,7 @@ import ComposableArchitecture
 import Defaults
 import Dependencies
 import SwiftUI
+import ThinkingOrbsKit
 
 struct ActingPicker: View {
     let store: StoreOf<MovieSelectionFeature>
@@ -336,7 +337,7 @@ private struct SelectionRow<Accessory: View, Items: View>: View {
         }
         .overlay {
             if isLoading {
-                ProgressView().scaleEffect(0.6)
+                ThinkingOrb(state: .breathing, size: .px20, displaySize: 24)
             }
         }
     }

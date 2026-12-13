@@ -1,11 +1,12 @@
 import SwiftUI
+import ThinkingOrbsKit
 
 struct LoadingPaginationStateView: View {
     var body: some View {
         HStack(alignment: .center) {
             Spacer()
 
-            ProgressView()
+            ThinkingOrb(state: .connecting, size: .px20, displaySize: 24)
 
             Spacer()
         }

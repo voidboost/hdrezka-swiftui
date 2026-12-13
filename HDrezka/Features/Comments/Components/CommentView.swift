@@ -3,6 +3,7 @@ import Defaults
 import Kingfisher
 import Pow
 import SwiftUI
+import ThinkingOrbsKit
 
 struct CommentView: View {
     private let comment: Comment
@@ -195,7 +196,7 @@ private struct CommentLikeButton: View {
                         }
                     }
                 } else {
-                    ProgressView()
+                    ThinkingOrb(state: .connecting, size: .px64, displaySize: 48)
                 }
             }
             .padding(15)

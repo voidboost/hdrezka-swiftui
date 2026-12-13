@@ -1,6 +1,7 @@
 import AVKit
 import ComposableArchitecture
 import SwiftUI
+import ThinkingOrbsKit
 
 struct PlayerView: View {
     @State private var engine: PlayerEngine
@@ -64,7 +65,7 @@ struct PlayerView: View {
                         GlowImageView()
                     }
             } else if store.isLoading {
-                ProgressView()
+                ThinkingOrb(state: .composing, size: .px64, displaySize: 48)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
