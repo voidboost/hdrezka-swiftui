@@ -68,7 +68,10 @@ private struct RandomSource {
 @MainActor
 final class SnowSimulation {
     struct Configuration: Equatable {
-        var intensity: SnowIntensity = .steady
+        var intensity: Float = 0.5
+        var fallingOpacity: Float = 1
+        var wind = SnowWind.calm
+        var windWanders = false
         var accumulates = true
         var melts = true
         var isEnabled = true
@@ -94,8 +97,6 @@ final class SnowSimulation {
     private let deposition: Float = 1.1
     private let repose: Float = 0.8
     private let rounding: Float = 0.15
-    private let cursorRadius: Float = 10
-    private let cursorOffset = SIMD2<Float>(4, -8)
     private let gravity: Float = 2500
     private let grainDrag: Float = 0.8
     private let maxGrains = 12000
@@ -105,6 +106,7 @@ final class SnowSimulation {
     private let gustLength: Float = 2.2
     private let gustWind: Float = 1000
     private let gustLag: Float = 0.3
+    private let windMax: Float = 150
     private let bucketWidth: Float = 64
 
     var configuration = Configuration() {
@@ -115,16 +117,11 @@ final class SnowSimulation {
                 gust = configuration.isEnabled ? nil : (clock, breeze() < 0 ? -1 : 1)
             }
 
-            if configuration.intensity == .variable, oldValue.intensity != .variable {
-                nextShift = clock
-            }
-
-            if configuration.intensity != .variable {
-                strength = 1
-                strengthTarget = 1
-            }
-
             updateTarget()
+
+            if configuration.intensity < oldValue.intensity || !configuration.isEnabled {
+                thinAbove()
+            }
         }
     }
 
@@ -140,20 +137,15 @@ final class SnowSimulation {
     private var buckets: [[SnowLayer]] = []
     private var removedLedges: [ObjectIdentifier] = []
     private var layers: [SnowLayer]
-    private var heldLayers: [SnowLayer] = []
-    private var touchedLayers: [SnowLayer] = []
     private var flakes: [Flake] = []
     private var grains: [Grain] = []
     private var motes: [Mote] = []
     private var targetFlakes = 0
+    private var airborne = 0
+    private var wind = SIMD2<Float>(repeating: 0)
+    private var groundRevision = -1
     private var random = RandomSource()
     private var clock: Double = 0
-    private var cursor: SIMD2<Float>?
-    private var cursorVelocity = SIMD2<Float>(repeating: 0)
-    private var lastCursorPush: Double = -10
-    private var strength: Float = 1
-    private var strengthTarget: Float = 1
-    private var nextShift: Double = 0
     private var gust: (start: Double, direction: Float)?
 
     init() {
@@ -170,7 +162,7 @@ final class SnowSimulation {
     }
 
     var isIdle: Bool {
-        !configuration.isEnabled && gust == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && layers.allSatisfy { $0.top <= 0.05 }
+        targetFlakes == 0 && gust == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && layers.allSatisfy { $0.top <= 0.05 }
     }
 
     var spriteCount: Int {
@@ -181,15 +173,12 @@ final class SnowSimulation {
         layers.reduce(0) { $0 + $1.count * 2 }
     }
 
-    private var flakesPerMegapoint: Float {
-        switch configuration.intensity {
-        case .light:
-            150
-        case .steady, .variable:
-            380
-        case .heavy:
-            800
-        }
+    private static func flakesPerMegapoint(_ intensity: Float) -> Float {
+        let stops: [Float] = [0, 150, 380, 800, 1500]
+        let along = min(max(intensity, 0), 1) * 4
+        let i = min(Int(along), 3)
+
+        return stops[i] + (stops[i + 1] - stops[i]) * (along - Float(i))
     }
 
     func resize(width: Float, height: Float) {
@@ -259,14 +248,16 @@ final class SnowSimulation {
         ledges[ObjectIdentifier(ledge)]
     }
 
-    func step(dt: Float, cursor point: SIMD2<Float>?) {
-        guard width > 0 else { return }
+    @discardableResult
+    func step(dt: Float) -> Bool {
+        guard width > 0 else { return false }
+
+        let wasMoving = spriteCount > 0
 
         clock += Double(dt)
+        wind = configuration.windWanders ? SnowWind.wandering(at: SnowWind.now).vector : configuration.wind.vector
 
         updateBuckets()
-        vary(dt: dt)
-        trackCursor(point, dt: dt)
         blow(dt: dt)
         advanceFlakes(dt: dt)
         advanceGrains(dt: dt)
@@ -279,20 +270,26 @@ final class SnowSimulation {
             layer.previousBaseY = layer.origin.y
         }
 
-        if clock - lastCursorPush < 0.3 {
+        if gust != nil {
             pace = .interactive
         } else if grains.count > 24 {
             pace = .lively
         } else {
             pace = .calm
         }
+
+        let isGroundChanged = ground.revision != groundRevision
+        groundRevision = ground.revision
+
+        return wasMoving || spriteCount > 0 || isGroundChanged
     }
 
     func writeSprites(into buffer: UnsafeMutablePointer<SnowSprite>, capacity: Int) -> Int {
+        let opacity = configuration.fallingOpacity
         var count = 0
 
         for flake in flakes where count < capacity {
-            buffer[count] = SnowSprite(position: flake.position, velocity: flake.velocity, size: flake.size, alpha: flake.alpha, soft: flake.soft)
+            buffer[count] = SnowSprite(position: flake.position, velocity: flake.velocity, size: flake.size, alpha: flake.alpha * opacity, soft: flake.soft)
             count += 1
         }
 
@@ -301,7 +298,7 @@ final class SnowSimulation {
                 position: grain.position,
                 velocity: grain.velocity,
                 size: grain.size,
-                alpha: grain.lump > 0 ? 0.97 : grain.blown ? 0.8 : 0.95,
+                alpha: (grain.lump > 0 ? 0.97 : grain.blown ? 0.8 : 0.95) * opacity,
                 soft: grain.lump > 0 ? 0.2 : 0.3,
                 lump: grain.lump,
             )
@@ -312,7 +309,7 @@ final class SnowSimulation {
             let t = mote.age / mote.life
             let fade = min(1, mote.age / 0.06) * pow(1 - t, 1.5)
 
-            buffer[count] = SnowSprite(position: mote.position, size: mote.size * (1 + t), alpha: mote.alpha * fade, soft: 1)
+            buffer[count] = SnowSprite(position: mote.position, size: mote.size * (1 + t), alpha: mote.alpha * fade * opacity, soft: 1)
             count += 1
         }
 
@@ -494,170 +491,6 @@ final class SnowSimulation {
         return SIMD2(x, layer.surface(end))
     }
 
-    private func trackCursor(_ point: SIMD2<Float>?, dt: Float) {
-        for layer in heldLayers {
-            layer.releaseSupport()
-        }
-
-        heldLayers.removeAll(keepingCapacity: true)
-
-        guard let point else {
-            cursor = nil
-            cursorVelocity = .zero
-            return
-        }
-
-        let center = point + cursorOffset
-
-        guard let previous = cursor else {
-            cursor = center
-            return
-        }
-
-        cursor = center
-
-        let delta = center - previous
-        var velocity = delta / max(dt, 1.0 / 240)
-        let speed = simd_length(velocity)
-
-        if speed > 3000 {
-            velocity *= 3000 / speed
-        }
-
-        cursorVelocity += (velocity - cursorVelocity) * 0.5
-
-        let low = min(center.y, previous.y) - cursorRadius
-        let high = max(center.y, previous.y) + cursorRadius
-        let left = min(center.x, previous.x) - cursorRadius
-        let right = max(center.x, previous.x) + cursorRadius
-        touchedLayers.removeAll(keepingCapacity: true)
-
-        for layer in layers where layer.isVisible
-            && low <= layer.origin.y + layer.top + 1
-            && high >= layer.origin.y - layer.bedDepth
-            && right >= layer.origin.x
-            && left <= layer.origin.x + layer.width
-            && (layer === ground || layer.top > 0.01)
-        {
-            touchedLayers.append(layer)
-        }
-
-        guard !touchedLayers.isEmpty else { return }
-
-        let distance = simd_length(delta)
-
-        if distance > 400 {
-            for layer in touchedLayers {
-                carve(layer, at: center, velocity: .zero, travel: 0, final: true)
-            }
-
-            return
-        }
-
-        let steps = Int(distance / (cursorRadius * 0.5)) + 1
-
-        for step in 1 ... steps {
-            let position = previous + delta * (Float(step) / Float(steps))
-
-            for layer in touchedLayers {
-                carve(layer, at: position, velocity: velocity, travel: distance / Float(steps), final: step == steps)
-            }
-        }
-    }
-
-    private func carve(_ layer: SnowLayer, at center: SIMD2<Float>, velocity: SIMD2<Float>, travel: Float, final: Bool) {
-        let radius = cursorRadius
-        let lower = max(0, Int(((center.x - radius - layer.origin.x) / columnWidth).rounded(.down)))
-        let upper = min(layer.count - 1, Int(((center.x + radius - layer.origin.x) / columnWidth).rounded(.down)))
-
-        guard lower <= upper else { return }
-
-        let local = center.y - layer.origin.y
-        let sprayShare = smoothstep(60, 420, simd_length(velocity))
-        var pushedLeft: Float = 0
-        var pushedRight: Float = 0
-
-        for i in lower ... upper where layer.visible[i] {
-            let x = layer.centerX(i)
-            let dx = x - center.x
-            let reach = radius * radius - dx * dx
-
-            guard reach > 0 else { continue }
-
-            let half = reach.squareRoot()
-            let bedLevel = layer.bed[i]
-            let bottom = max(0, local - half - bedLevel)
-            let top = local + half - bedLevel
-
-            guard top > bottom else { continue }
-
-            let h = layer.heights[i]
-            let buried = h > top
-
-            if final, !buried, h >= bottom - 1 {
-                if !heldLayers.contains(where: { $0 === layer }) {
-                    heldLayers.append(layer)
-                }
-
-                layer.hold(i)
-            }
-
-            guard h > bottom + 0.01 else { continue }
-
-            let removed = buried ? (top - bottom) * min(1, travel / (2 * radius)) : h - bottom
-
-            guard removed > 0.001 else { continue }
-
-            layer.set(i, h - removed)
-            lastCursorPush = clock
-
-            let area = removed * columnWidth
-            let surface = layer.floor(i) + (buried ? h - removed : h)
-            let sprayed = sprayShare > 0 ? emit(area * sprayShare, from: SIMD2(x, surface), center: center, velocity: velocity) : 0
-            let side = abs(velocity.x) > 40 ? velocity.x : dx
-
-            if side < 0 {
-                pushedLeft += area - sprayed
-            } else {
-                pushedRight += area - sprayed
-            }
-        }
-
-        for (area, x) in [(pushedLeft, center.x - radius - columnWidth * 3), (pushedRight, center.x + radius + columnWidth * 3)] where area > 0 {
-            let missed = layer.deposit(area, at: x)
-
-            dropPast(layer, missed, near: x, velocity: velocity.x * 0.5)
-        }
-    }
-
-    private func emit(_ area: Float, from origin: SIMD2<Float>, center: SIMD2<Float>, velocity: SIMD2<Float>) -> Float {
-        guard area > 0.6, grains.count < maxGrains else { return 0 }
-
-        let count = min(4, Int(area / 1.6) + 1)
-        let share = area / Float(count)
-        let speed = simd_length(velocity)
-        let offset = origin - center
-        let length = simd_length(offset)
-        let outward = length > 0.001 ? offset / length : SIMD2<Float>(0, 1)
-
-        for _ in 0 ..< count {
-            var v = velocity * random.range(0.55, 1.25) + outward * (speed * random.range(0.05, 0.25))
-            v.y += speed * random.range(0.02, 0.2)
-            v += SIMD2(random.range(-30, 30), random.range(-20, 40))
-
-            grains.append(
-                Grain(
-                    position: origin + SIMD2(random.range(-1, 1), random.range(0, 2)),
-                    velocity: v,
-                    area: share,
-                    size: min(4.2, max(1.1, share.squareRoot() * 1.05)),
-                ),
-            )
-        }
-
-        return area
-    }
-
     private func updateBuckets() {
         let count = Int(width / bucketWidth) + 1
 
@@ -712,18 +545,11 @@ final class SnowSimulation {
         let wind = breeze()
         let follow = min(1, dt * 1.2)
         let settle = min(1, dt * 1.6)
-        let wakeRadius: Float = 80
-        var wakeVelocity = cursorVelocity
-        let wakeSpeed = simd_length(wakeVelocity)
-
-        if wakeSpeed > 500 {
-            wakeVelocity *= 500 / wakeSpeed
-        }
-
-        let wakeCenter = cursor ?? SIMD2(-10000, -10000)
-        let wakeActive = wakeSpeed > 20
+        let lift = fallScale()
         let accumulates = configuration.accumulates
         var i = flakes.count - 1
+
+        airborne = flakes.count
 
         while i >= 0 {
             var flake = flakes[i]
@@ -734,17 +560,7 @@ final class SnowSimulation {
                 flake.velocity.x += (wind * (0.35 + 0.65 * flake.depth) - flake.velocity.x) * follow
             }
 
-            flake.velocity.y += (-flake.fallSpeed - flake.velocity.y) * settle
-
-            if wakeActive {
-                let distanceSquared = simd_length_squared(flake.position - wakeCenter)
-
-                if distanceSquared < wakeRadius * wakeRadius {
-                    let falloff = 1 - distanceSquared.squareRoot() / wakeRadius
-
-                    flake.velocity += (wakeVelocity - flake.velocity) * min(1, falloff * falloff * 4 * dt)
-                }
-            }
+            flake.velocity.y += (-flake.fallSpeed * lift - flake.velocity.y) * settle
 
             flake.phase += flake.swayRate * dt
 
@@ -833,7 +649,7 @@ final class SnowSimulation {
         guard !motes.isEmpty else { return }
 
         let damping = exp(-3.2 * dt)
-        let drift = wind() * 0.4
+        let drift = windSpeed() * 0.4
         var i = motes.count - 1
 
         while i >= 0 {
@@ -860,10 +676,26 @@ final class SnowSimulation {
     }
 
     private func recycle(_ i: Int) {
-        if flakes.count <= targetFlakes {
+        if random.range(0, Float(airborne)) < Float(targetFlakes) {
             flakes[i] = makeFlake(y: height + random.range(4, 40))
         } else {
             removeFlake(i)
+            airborne -= 1
+        }
+    }
+
+    private func thinAbove() {
+        guard flakes.count > targetFlakes else { return }
+
+        let keep = Float(targetFlakes) / Float(flakes.count)
+        var i = flakes.count - 1
+
+        while i >= 0 {
+            if flakes[i].position.y > height, random.next() >= keep {
+                removeFlake(i)
+            }
+
+            i -= 1
         }
     }
 
@@ -876,7 +708,7 @@ final class SnowSimulation {
         guard flakes.count < targetFlakes else { return }
 
         for _ in flakes.count ..< targetFlakes {
-            flakes.append(makeFlake(y: height + random.range(0, height * 0.8)))
+            flakes.append(makeFlake(y: height + random.range(0, height)))
         }
     }
 
@@ -887,7 +719,7 @@ final class SnowSimulation {
 
         return Flake(
             position: SIMD2(random.range(-30, width + 30), y),
-            velocity: SIMD2(wind() * (0.35 + 0.65 * depth), -fallSpeed),
+            velocity: SIMD2(windSpeed() * (0.35 + 0.65 * depth), -fallSpeed * fallScale()),
             fallSpeed: fallSpeed,
             size: near ? random.range(8, 13) : 1.4 + depth * 4.4 + random.range(0, 1),
             depth: depth,
@@ -919,6 +751,13 @@ final class SnowSimulation {
             if isFinishing || (trailing - flakes[i].position.x) * direction > flakes[i].phase / phaseWrap * 240 {
                 flakes[i].blown = direction
             }
+        }
+
+        for i in grains.indices where !grains[i].blown && (isFinishing || (trailing - grains[i].position.x) * direction > 0) {
+            grains[i].blown = true
+            grains[i].area = 0
+            grains[i].lump = 0
+            grains[i].velocity = SIMD2(direction * random.range(800, 1600), random.range(60, 300))
         }
 
         for layer in layers {
@@ -989,35 +828,22 @@ final class SnowSimulation {
         )
     }
 
-    private func wind() -> Float {
+    private func windSpeed() -> Float {
         breeze() + gustSpeed()
     }
 
     private func breeze() -> Float {
         let t = clock
-        let breeze = Float(10 * sin(t * 0.07) + 6 * sin(t * 0.19 + 1.7) + 3 * sin(t * 0.43 + 4.1))
 
-        return breeze * (0.6 + 0.4 * strength)
+        return Float(10 * sin(t * 0.07) + 6 * sin(t * 0.19 + 1.7) + 3 * sin(t * 0.43 + 4.1)) + wind.x * windMax
     }
 
-    private func vary(dt: Float) {
-        if configuration.intensity != .variable {
-            strengthTarget = 1
-        } else if clock >= nextShift {
-            let roll = random.next()
-
-            strengthTarget = roll < 0.25 ? random.range(0.25, 0.5) : roll < 0.75 ? random.range(0.7, 1.3) : random.range(1.5, 2.1)
-            nextShift = clock + Double(random.range(60, 240))
-        }
-
-        guard abs(strengthTarget - strength) > 0.001 else { return }
-
-        strength += (strengthTarget - strength) * (1 - exp(-dt / 25))
-        updateTarget()
+    private func fallScale() -> Float {
+        wind.y > 0 ? 1 - 0.7 * wind.y : 1 - 1.5 * wind.y
     }
 
     private func settle(dt: Float) {
-        let falling = flakesPerMegapoint * strength
+        let falling = Self.flakesPerMegapoint(configuration.intensity)
         let meltPace = falling > 0 ? pow(falling / thawBalance, thawExponent) : 1
 
         for layer in layers {
@@ -1047,7 +873,7 @@ final class SnowSimulation {
     }
 
     private func updateTarget() {
-        targetFlakes = configuration.isEnabled ? Int(flakesPerMegapoint * strength * width * height / 1_000_000) : 0
+        targetFlakes = configuration.isEnabled ? Int(Self.flakesPerMegapoint(configuration.intensity) * width * height / 1000000) : 0
     }
 }
 

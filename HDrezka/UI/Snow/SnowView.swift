@@ -19,7 +19,14 @@ private struct SnowUniforms {
 }
 
 final class SnowMetalView: MTKView {
+    private struct Pipelines {
+        let sprite: MTLRenderPipelineState
+        let pile: MTLRenderPipelineState
+    }
+
     private static let framesInFlight = 3
+    private static let refreshInterval: CFTimeInterval = 0.1
+    private static var pipelines: [UInt64: Pipelines] = [:]
 
     var snowSurfaces: SnowSurfaces?
     var onIdle: (() -> Void)?
@@ -27,12 +34,11 @@ final class SnowMetalView: MTKView {
     var configuration: SnowSimulation.Configuration {
         get { simulation.configuration }
         set {
+            guard newValue != simulation.configuration else { return }
+
             simulation.configuration = newValue
-
-            if newValue.isEnabled {
-                isIdle = false
-            }
-
+            isIdle = false
+            needsRefresh = true
             updatePause()
         }
     }
@@ -41,15 +47,16 @@ final class SnowMetalView: MTKView {
     private let semaphore = DispatchSemaphore(value: framesInFlight)
     private let epoch = CACurrentMediaTime()
     private var queue: MTLCommandQueue?
-    private var spritePipeline: MTLRenderPipelineState?
-    private var pilePipeline: MTLRenderPipelineState?
+    private var pipelines: Pipelines?
     private var spriteBuffers: [MTLBuffer] = []
     private var heightBuffers: [MTLBuffer] = []
     private var spriteCapacity = 0
     private var heightCapacity = 0
     private var slot = 0
     private var lastTime: CFTimeInterval = 0
+    private var lastRender: CFTimeInterval = 0
     private var lastDark: Float = -1
+    private var needsRefresh = true
     private var isIdle = false
     private var observations: [Task<Void, Never>] = []
 
@@ -75,21 +82,36 @@ final class SnowMetalView: MTKView {
             device = MTLCreateSystemDefaultDevice()
         }
 
-        guard let device, let library = device.makeDefaultLibrary() else { return }
+        guard let device else { return }
 
         queue = device.makeCommandQueue()
-        spritePipeline = makePipeline(device: device, library: library, vertex: "snowSpriteVertex", fragment: "snowSpriteFragment")
-        pilePipeline = makePipeline(device: device, library: library, vertex: "snowPileVertex", fragment: "snowPileFragment")
+        pipelines = Self.pipelines(for: device, pixelFormat: colorPixelFormat)
     }
 
-    private func makePipeline(device: MTLDevice, library: MTLLibrary, vertex: String, fragment: String) -> MTLRenderPipelineState? {
+    private static func pipelines(for device: MTLDevice, pixelFormat: MTLPixelFormat) -> Pipelines? {
+        if let pipelines = pipelines[device.registryID] {
+            return pipelines
+        }
+
+        guard let library = device.makeDefaultLibrary(),
+              let sprite = makePipeline(device: device, library: library, pixelFormat: pixelFormat, vertex: "snowSpriteVertex", fragment: "snowSpriteFragment"),
+              let pile = makePipeline(device: device, library: library, pixelFormat: pixelFormat, vertex: "snowPileVertex", fragment: "snowPileFragment")
+        else { return nil }
+
+        let built = Pipelines(sprite: sprite, pile: pile)
+        pipelines[device.registryID] = built
+
+        return built
+    }
+
+    private static func makePipeline(device: MTLDevice, library: MTLLibrary, pixelFormat: MTLPixelFormat, vertex: String, fragment: String) -> MTLRenderPipelineState? {
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: vertex)
         descriptor.fragmentFunction = library.makeFunction(name: fragment)
 
         guard let attachment = descriptor.colorAttachments[0] else { return nil }
 
-        attachment.pixelFormat = colorPixelFormat
+        attachment.pixelFormat = pixelFormat
         attachment.isBlendingEnabled = true
         attachment.sourceRGBBlendFactor = .one
         attachment.sourceAlphaBlendFactor = .one
@@ -120,6 +142,7 @@ final class SnowMetalView: MTKView {
         let scale = window?.backingScaleFactor ?? 2
 
         drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        needsRefresh = true
     }
 
     override func viewDidMoveToWindow() {
@@ -148,46 +171,36 @@ final class SnowMetalView: MTKView {
 
         if isPaused, isRunning {
             lastTime = 0
+            needsRefresh = true
         }
 
         isPaused = !isRunning
     }
 
-    private var cursorLocation: SIMD2<Float>? {
-        guard let window else { return nil }
-
-        let location = NSEvent.mouseLocation
-        let point = convert(window.convertPoint(fromScreen: location), from: nil)
-
-        guard bounds.contains(point),
-              NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == window.windowNumber
-        else { return nil }
-
-        return SIMD2(Float(point.x), Float(point.y))
-    }
-
     override func draw(_: NSRect) {
-        guard let queue, let spritePipeline, let pilePipeline, simulation.width > 0 else { return }
+        guard let queue, let pipelines, simulation.width > 0 else { return }
 
         let now = CACurrentMediaTime()
         let dt = lastTime > 0 ? Float(min(now - lastTime, 0.05)) : 1 / 60
         lastTime = now
 
         simulation.updateSurfaces(snowSurfaces, canvas: snowSurfaces?.canvas ?? .zero)
-        simulation.step(dt: dt, cursor: cursorLocation)
-        updateFrameRate()
 
+        let isChanged = simulation.step(dt: dt)
+
+        updateFrameRate()
         reserve(sprites: simulation.spriteCount, columns: simulation.columnCount)
 
         guard spriteBuffers.count == Self.framesInFlight, heightBuffers.count == Self.framesInFlight else { return }
 
+        let dark: Float = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 1 : 0
+        let isAppearanceChanged = dark != lastDark
+        let drawsWindow = isChanged || isAppearanceChanged || needsRefresh || now - lastRender >= Self.refreshInterval
+
+        lastDark = dark
         semaphore.wait()
 
-        guard let pass = currentRenderPassDescriptor,
-              let drawable = currentDrawable,
-              let commandBuffer = queue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
-        else {
+        guard let commandBuffer = queue.makeCommandBuffer() else {
             semaphore.signal()
             return
         }
@@ -195,41 +208,25 @@ final class SnowMetalView: MTKView {
         let index = slot % Self.framesInFlight
         slot += 1
 
-        let spriteBuffer = spriteBuffers[index]
         let heightBuffer = heightBuffers[index]
-        let heights = heightBuffer.contents().bindMemory(to: Float.self, capacity: heightCapacity)
-        let sprites = simulation.writeSprites(into: spriteBuffer.contents().bindMemory(to: SnowSprite.self, capacity: spriteCapacity), capacity: spriteCapacity)
-        let ground = simulation.writeGround(into: heights, capacity: heightCapacity)
-
-        var uniforms = SnowUniforms(
+        let uniforms = SnowUniforms(
             viewSize: SIMD2(simulation.width, simulation.height),
             columnWidth: SnowSimulation.columnWidth,
             time: Float((now - epoch).truncatingRemainder(dividingBy: 1000)),
             scale: Float(drawableSize.width / max(bounds.width, 1)),
-            dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 1 : 0,
+            dark: dark,
         )
+        var ledgeOffset = 0
 
-        if let ground {
-            var pile = uniforms
-            pile.origin = ground.origin
-            pile.columnCount = Int32(ground.count)
-            pile.pileTop = ground.top + 2
-            pile.pileBottom = ground.bottom
-
-            encodePile(into: encoder, pipeline: pilePipeline, uniforms: pile, heights: heightBuffer, offset: 0)
+        if drawsWindow, let pass = currentRenderPassDescriptor, let drawable = currentDrawable, let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+            ledgeOffset = drawWindow(into: encoder, pipelines: pipelines, sprites: spriteBuffers[index], heights: heightBuffer, uniforms: uniforms)
+            encoder.endEncoding()
+            commandBuffer.present(drawable)
+            lastRender = now
+            needsRefresh = false
         }
 
-        if sprites > 0 {
-            encoder.setRenderPipelineState(spritePipeline)
-            encoder.setVertexBuffer(spriteBuffer, offset: 0, index: 0)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<SnowUniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SnowUniforms>.stride, index: 0)
-            encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sprites)
-        }
-
-        encoder.endEncoding()
-        drawLedges(into: commandBuffer, pipeline: pilePipeline, heights: heightBuffer, offset: (ground?.count ?? 0) * 2, uniforms: uniforms)
-        commandBuffer.present(drawable)
+        drawLedges(into: commandBuffer, pipeline: pipelines.pile, heights: heightBuffer, offset: ledgeOffset, uniforms: uniforms, isAppearanceChanged: isAppearanceChanged)
         commandBuffer.addCompletedHandler(Self.completion(signaling: semaphore))
         commandBuffer.commit()
 
@@ -240,15 +237,41 @@ final class SnowMetalView: MTKView {
         }
     }
 
-    private func drawLedges(into commandBuffer: MTLCommandBuffer, pipeline: MTLRenderPipelineState, heights: MTLBuffer, offset: Int, uniforms: SnowUniforms) {
+    private func drawWindow(into encoder: MTLRenderCommandEncoder, pipelines: Pipelines, sprites spriteBuffer: MTLBuffer, heights heightBuffer: MTLBuffer, uniforms: SnowUniforms) -> Int {
+        let heights = heightBuffer.contents().bindMemory(to: Float.self, capacity: heightCapacity)
+        let sprites = simulation.writeSprites(into: spriteBuffer.contents().bindMemory(to: SnowSprite.self, capacity: spriteCapacity), capacity: spriteCapacity)
+        let ground = simulation.writeGround(into: heights, capacity: heightCapacity)
+
+        if let ground {
+            var pile = uniforms
+            pile.origin = ground.origin
+            pile.columnCount = Int32(ground.count)
+            pile.pileTop = ground.top + 2
+            pile.pileBottom = ground.bottom
+
+            encodePile(into: encoder, pipeline: pipelines.pile, uniforms: pile, heights: heightBuffer, offset: 0)
+        }
+
+        if sprites > 0 {
+            var uniforms = uniforms
+
+            encoder.setRenderPipelineState(pipelines.sprite)
+            encoder.setVertexBuffer(spriteBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<SnowUniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SnowUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: sprites)
+        }
+
+        return (ground?.count ?? 0) * 2
+    }
+
+    private func drawLedges(into commandBuffer: MTLCommandBuffer, pipeline: MTLRenderPipelineState, heights: MTLBuffer, offset: Int, uniforms: SnowUniforms, isAppearanceChanged: Bool) {
         guard let device, let ledges = snowSurfaces?.ledges.values else { return }
 
-        let isAppearanceChanged = uniforms.dark != lastDark
         let headroom = SnowSimulation.headroom
         let values = heights.contents().bindMemory(to: Float.self, capacity: heightCapacity)
         var offset = offset
 
-        lastDark = uniforms.dark
         for ledge in ledges {
             guard let view = ledge.view,
                   let layer = simulation.layer(for: ledge),
@@ -377,19 +400,30 @@ struct SnowView: View {
     let onIdle: () -> Void
 
     @Default(.snowIntensity) private var snowIntensity
+    @Default(.snowFallingOpacity) private var snowFallingOpacity
+    @Default(.snowWind) private var snowWind
+    @Default(.snowWindRandom) private var snowWindRandom
     @Default(.snowAccumulates) private var snowAccumulates
     @Default(.snowMelts) private var snowMelts
 
-    var body: some View {
-        SnowMetalViewRepresentable(
-            snowSurfaces: snowSurfaces,
-            configuration: .init(intensity: snowIntensity, accumulates: snowAccumulates, melts: snowMelts, isEnabled: isEnabled),
-            onIdle: onIdle,
+    private var configuration: SnowSimulation.Configuration {
+        SnowSimulation.Configuration(
+            intensity: Float(snowIntensity),
+            fallingOpacity: Float(snowFallingOpacity),
+            wind: snowWind,
+            windWanders: snowWindRandom,
+            accumulates: snowAccumulates,
+            melts: snowMelts,
+            isEnabled: isEnabled,
         )
-        .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
-        } action: { frame in
-            snowSurfaces?.canvas = frame
-        }
+    }
+
+    var body: some View {
+        SnowMetalViewRepresentable(snowSurfaces: snowSurfaces, configuration: configuration, onIdle: onIdle)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                snowSurfaces?.canvas = frame
+            }
     }
 }

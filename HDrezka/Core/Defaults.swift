@@ -30,7 +30,10 @@ extension Defaults.Keys {
 
     static let snow = Key<Bool>("snow", default: true)
     static let forceSnow = Key<Bool>("force_snow", default: false)
-    static let snowIntensity = Key<SnowIntensity>("snow_intensity", default: .steady)
+    static let snowIntensity = Key<Double>("snow_intensity", default: 0.5)
+    static let snowFallingOpacity = Key<Double>("snow_falling_opacity", default: 1)
+    static let snowWind = Key<SnowWind>("snow_wind", default: SnowWind.calm)
+    static let snowWindRandom = Key<Bool>("snow_wind_random", default: false)
     static let snowAccumulates = Key<Bool>("snow_accumulates", default: true)
     static let snowMelts = Key<Bool>("snow_melts", default: true)
     static let snowOnSurfaces = Key<Bool>("snow_on_surfaces", default: true)

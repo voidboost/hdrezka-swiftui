@@ -278,6 +278,9 @@ private struct SnowSection: View {
     @Default(.snow) private var snow
     @Default(.forceSnow) private var forceSnow
     @Default(.snowIntensity) private var snowIntensity
+    @Default(.snowFallingOpacity) private var snowFallingOpacity
+    @Default(.snowWind) private var snowWind
+    @Default(.snowWindRandom) private var snowWindRandom
     @Default(.snowAccumulates) private var snowAccumulates
     @Default(.snowMelts) private var snowMelts
     @Default(.snowOnSurfaces) private var snowOnSurfaces
@@ -297,17 +300,36 @@ private struct SnowSection: View {
             if snow {
                 Divider()
 
-                SettingsRow("key.snow.intensity") {
-                    Text(snowIntensity.localizedKey)
-                        .foregroundStyle(.secondary)
+                SettingsSlider("key.snow.intensity", value: $snowIntensity, in: 0 ... 1)
 
-                    Slider(value: Binding { Double(snowIntensity.rawValue) } set: { value in snowIntensity = SnowIntensity(rawValue: Int(value.rounded())) ?? .steady }, in: 0 ... Double(SnowIntensity.allCases.count - 1), step: 1) {
-                        Text("key.snow.intensity")
+                Divider()
+
+                SettingsSlider("key.snow.opacity", value: $snowFallingOpacity, in: 0.1 ... 1)
+
+                Divider()
+
+                SettingsRow("key.snow.wind") {
+                    if snowWindRandom {
+                        Text("key.snow.wind.random")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        SnowWindPad.summary(of: snowWind)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+
+                        Button("key.snow.wind.reset") {
+                            snowWind = .calm
+                        }
+                        .disabled(snowWind.strength == 0)
                     }
-                    .labelsHidden()
-                    .controlSize(.large)
-                    .frame(width: 200)
                 }
+
+                SnowWindPad(wind: $snowWind, wanders: $snowWindRandom)
+                    .padding(.bottom, 10)
+
+                Divider()
+
+                SettingsToggle("key.snow.wind.random", isOn: $snowWindRandom)
 
                 Divider()
 
@@ -435,6 +457,33 @@ private struct SettingsPicker<Option: CaseIterable & Identifiable & Hashable>: V
             }
             .labelsHidden()
             .pickerStyle(.menu)
+        }
+    }
+}
+
+private struct SettingsSlider: View {
+    private let title: LocalizedStringKey
+    @Binding private var value: Double
+    private let bounds: ClosedRange<Double>
+
+    init(_ title: LocalizedStringKey, value: Binding<Double>, in bounds: ClosedRange<Double>) {
+        self.title = title
+        _value = value
+        self.bounds = bounds
+    }
+
+    var body: some View {
+        SettingsRow(title) {
+            Text(value, format: .percent.precision(.fractionLength(0)))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+
+            Slider(value: $value, in: bounds) {
+                Text(title)
+            }
+            .labelsHidden()
+            .controlSize(.large)
+            .frame(width: 200)
         }
     }
 }

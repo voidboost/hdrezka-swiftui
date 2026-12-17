@@ -3,6 +3,8 @@ import simd
 final class SnowLayer {
     private static let kernel: [Float] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
     private static let relaxReach = 8
+    private static let clingSlope: Float = 1.4
+    private static let visibleThaw: Float = 0.05
 
     let opensAtEdges: Bool
     var origin: SIMD2<Float>
@@ -15,19 +17,21 @@ final class SnowLayer {
     private(set) var top: Float = 0
     private(set) var bedDepth: Float = 0
     private(set) var isVisible = true
+    private(set) var revision = 0
 
     private let columnWidth = SnowSimulation.columnWidth
     private let depth: Float
     private let phases: (Float, Float)
     private var capacity: [Float] = []
-    private var cornerRadius: Float = 0
-    private var cornerExponent: Float = 2
-    private var supported: [Bool]
-    private var supportedRange: ClosedRange<Int>?
+    private var corner: (radius: Float, exponent: Float) = (0, 2)
     private var parity = false
     private var dirtyLower = 0
     private var dirtyUpper = -1
-    private var rendered: [Float] = []
+    private var topRevision = -1
+    private var renderedRevision = -1
+    private var pendingThaw: Float = 0
+    private var visibilityKey: SIMD4<Float>?
+    private var visibilityOrigin: SIMD2<Float>?
 
     init(origin: SIMD2<Float>, columns: Int, depth: Float, opensAtEdges: Bool, phases: (Float, Float)) {
         self.origin = origin
@@ -38,7 +42,6 @@ final class SnowLayer {
         heights = Array(repeating: 0, count: columns)
         bed = Array(repeating: 0, count: columns)
         visible = Array(repeating: true, count: columns)
-        supported = Array(repeating: false, count: columns)
         updateCapacity()
     }
 
@@ -48,6 +51,14 @@ final class SnowLayer {
 
     var width: Float {
         Float(heights.count) * columnWidth
+    }
+
+    var isChanged: Bool {
+        revision != renderedRevision
+    }
+
+    func markRendered() {
+        renderedRevision = revision
     }
 
     func index(at x: Float) -> Int? {
@@ -82,10 +93,9 @@ final class SnowLayer {
     }
 
     func shapeCorners(radius: Float, exponent: Float) {
-        guard radius != cornerRadius || exponent != cornerExponent else { return }
+        guard radius != corner.radius || exponent != corner.exponent else { return }
 
-        cornerRadius = radius
-        cornerExponent = exponent
+        corner = (radius, exponent)
         updateBed()
         invalidate(0, heights.count - 1)
     }
@@ -106,16 +116,19 @@ final class SnowLayer {
         }
 
         visible = Array(repeating: true, count: columns)
-        supported = Array(repeating: false, count: columns)
-        supportedRange = nil
+        visibilityKey = nil
         updateCapacity()
         updateBed()
         invalidate(0, columns - 1)
     }
 
     func updateVisibility(clip: SIMD4<Float>) {
+        guard clip != visibilityKey || origin != visibilityOrigin else { return }
+
         let isInside = origin.y >= clip.y && origin.y <= clip.w
 
+        visibilityKey = clip
+        visibilityOrigin = origin
         isVisible = false
 
         for i in heights.indices {
@@ -130,6 +143,7 @@ final class SnowLayer {
         guard isVisible else { return }
 
         isVisible = false
+        visibilityKey = nil
 
         for i in visible.indices {
             visible[i] = false
@@ -137,6 +151,9 @@ final class SnowLayer {
     }
 
     func refreshTop() {
+        guard topRevision != revision else { return }
+
+        topRevision = revision
         top = heights.max() ?? 0
     }
 
@@ -158,30 +175,11 @@ final class SnowLayer {
             }
         }
 
-        invalidate(center, center + Self.kernel.count - 1)
+        if missed < area {
+            invalidate(max(center, 0), min(center + Self.kernel.count - 1, heights.count - 1))
+        }
 
         return missed
-    }
-
-    func hold(_ i: Int) {
-        supported[i] = true
-
-        if let range = supportedRange {
-            supportedRange = min(range.lowerBound, i) ... max(range.upperBound, i)
-        } else {
-            supportedRange = i ... i
-        }
-    }
-
-    func releaseSupport() {
-        guard let range = supportedRange else { return }
-
-        for i in range {
-            supported[i] = false
-        }
-
-        supportedRange = nil
-        invalidate(range.lowerBound, range.upperBound)
     }
 
     func relax(repose: Float, rounding: Float) {
@@ -191,7 +189,15 @@ final class SnowLayer {
 
         let lower = max(dirtyLower - Self.relaxReach, 0)
         let upper = min(dirtyUpper + Self.relaxReach, count - 1)
+
+        guard lower < upper else {
+            dirtyLower = 0
+            dirtyUpper = -1
+            return
+        }
+
         let limit = repose * columnWidth
+        let steepest = Self.clingSlope * columnWidth
         let forwardFirst = parity
         let spillsLeft = opensAtEdges && lower == 0
         let spillsRight = opensAtEdges && upper == count - 1
@@ -202,83 +208,88 @@ final class SnowLayer {
 
         dirtyLower = 0
         dirtyUpper = -1
-
         parity.toggle()
 
         heights.withUnsafeMutableBufferPointer { h in
             bed.withUnsafeBufferPointer { b in
-                supported.withUnsafeBufferPointer { held in
-                    for pass in 0 ..< 6 {
-                        let forward = (pass % 2 == 0) == forwardFirst
+                func moved(_ i: Int, _ j: Int) {
+                    movedLower = min(movedLower, i)
+                    movedUpper = max(movedUpper, j)
+                }
 
-                        for k in lower ..< upper {
-                            let i = forward ? k : upper - 1 - (k - lower)
+                for pass in 0 ..< 6 {
+                    let forward = (pass % 2 == 0) == forwardFirst
+                    var shifted = false
 
-                            if held[i] || held[i + 1] {
-                                continue
-                            }
+                    for k in lower ..< upper {
+                        let i = forward ? k : upper - 1 - (k - lower)
 
-                            let difference = (b[i] + h[i]) - (b[i + 1] + h[i + 1])
+                        let difference = (b[i] + h[i]) - (b[i + 1] + h[i + 1])
+                        let fall = b[i] - b[i + 1]
+                        let ahead = limit + min(max(fall, 0), steepest)
+                        let behind = limit + min(max(-fall, 0), steepest)
 
-                            if difference > limit + 0.01 {
-                                let transfer = min((difference - limit) * 0.5, h[i])
+                        if difference > ahead + 0.01 {
+                            let transfer = min((difference - ahead) * 0.5, h[i])
+
+                            if transfer > 0 {
                                 h[i] -= transfer
                                 h[i + 1] += transfer
+                                shifted = true
+                                moved(i, i + 1)
+                            }
+                        } else if difference < -behind - 0.01 {
+                            let transfer = min((-difference - behind) * 0.5, h[i + 1])
 
-                                if transfer > 0 {
-                                    movedLower = min(movedLower, i)
-                                    movedUpper = max(movedUpper, i + 1)
-                                }
-                            } else if difference < -limit - 0.01 {
-                                let transfer = min((-difference - limit) * 0.5, h[i + 1])
+                            if transfer > 0 {
                                 h[i + 1] -= transfer
                                 h[i] += transfer
-
-                                if transfer > 0 {
-                                    movedLower = min(movedLower, i)
-                                    movedUpper = max(movedUpper, i + 1)
-                                }
+                                shifted = true
+                                moved(i, i + 1)
                             }
-                        }
-
-                        if spillsLeft, !held[0], h[0] > limit + 0.01 {
-                            let transfer = (h[0] - limit) * 0.5
-                            h[0] -= transfer
-                            spilledLeft += transfer
-                            movedLower = 0
-                            movedUpper = max(movedUpper, 0)
-                        }
-
-                        if spillsRight, !held[count - 1], h[count - 1] > limit + 0.01 {
-                            let transfer = (h[count - 1] - limit) * 0.5
-                            h[count - 1] -= transfer
-                            spilledRight += transfer
-                            movedLower = min(movedLower, count - 1)
-                            movedUpper = count - 1
                         }
                     }
 
-                    let kinkUpper = min(upper, count - 2)
+                    if spillsLeft, h[0] > limit + 0.01 {
+                        let transfer = (h[0] - limit) * 0.5
+                        h[0] -= transfer
+                        spilledLeft += transfer
+                        shifted = true
+                        moved(0, 0)
+                    }
 
-                    guard max(1, lower) < kinkUpper else { return }
+                    if spillsRight, h[count - 1] > limit + 0.01 {
+                        let transfer = (h[count - 1] - limit) * 0.5
+                        h[count - 1] -= transfer
+                        spilledRight += transfer
+                        shifted = true
+                        moved(count - 1, count - 1)
+                    }
 
-                    for i in max(1, lower) ..< kinkUpper where !(held[i - 1] || held[i] || held[i + 1] || held[i + 2]) {
-                        let s0 = b[i - 1] + h[i - 1]
-                        let s1 = b[i] + h[i]
-                        let s2 = b[i + 1] + h[i + 1]
-                        let s3 = b[i + 2] + h[i + 2]
-                        let kink = (s1 - s2) - 0.5 * ((s0 - s1) + (s2 - s3))
+                    if !shifted {
+                        break
+                    }
+                }
 
-                        guard abs(kink) > 0.02 else { continue }
+                let kinkUpper = min(upper, count - 2)
 
-                        let transfer = kink > 0 ? min(kink * rounding, h[i]) : max(kink * rounding, -h[i + 1])
-                        h[i] -= transfer
-                        h[i + 1] += transfer
+                guard max(1, lower) < kinkUpper else { return }
 
-                        if abs(transfer) > 0.003 {
-                            movedLower = min(movedLower, i)
-                            movedUpper = max(movedUpper, i + 1)
-                        }
+                for i in max(1, lower) ..< kinkUpper {
+                    let s0 = b[i - 1] + h[i - 1]
+                    let s1 = b[i] + h[i]
+                    let s2 = b[i + 1] + h[i + 1]
+                    let s3 = b[i + 2] + h[i + 2]
+                    let kink = (s1 - s2) - 0.5 * ((s0 - s1) + (s2 - s3))
+
+                    guard abs(kink) > 0.02 else { continue }
+
+                    let transfer = kink > 0 ? min(kink * rounding, h[i]) : max(kink * rounding, -h[i + 1])
+                    h[i] -= transfer
+                    h[i + 1] += transfer
+
+                    if abs(transfer) > 0.003 {
+                        moved(i, i + 1)
                     }
                 }
             }
@@ -295,34 +306,42 @@ final class SnowLayer {
     func thaw(dt: Float, down floor: Float, rate: Float, settle: Float) {
         guard top > 0 else { return }
 
-        for i in heights.indices where heights[i] > 0 {
-            let h = heights[i]
+        var deepest: Float = 0
 
-            heights[i] = h - min(h, (rate + max(0, h - floor) / settle) * dt)
+        heights.withUnsafeMutableBufferPointer { h in
+            for i in h.indices where h[i] > 0 {
+                let loss = min(h[i], (rate + max(0, h[i] - floor) / settle) * dt)
+
+                h[i] -= loss
+                deepest = max(deepest, loss)
+            }
         }
-    }
 
-    var isChanged: Bool {
-        rendered != heights
-    }
+        pendingThaw += deepest
 
-    func markRendered() {
-        rendered = heights.map(\.self)
+        if pendingThaw > Self.visibleThaw || deepest == 0 && pendingThaw > 0 {
+            pendingThaw = 0
+            revision &+= 1
+        }
     }
 
     func writeSmoothed(into buffer: UnsafeMutablePointer<Float>) {
         let count = heights.count
 
-        for i in 0 ..< count {
-            let left = heights[max(i - 1, 0)]
-            let right = heights[min(i + 1, count - 1)]
+        heights.withUnsafeBufferPointer { h in
+            bed.withUnsafeBufferPointer { b in
+                for i in 0 ..< count {
+                    buffer[i] = b[i] + 0.25 * h[max(i - 1, 0)] + 0.5 * h[i] + 0.25 * h[min(i + 1, count - 1)]
+                }
 
-            buffer[i] = bed[i] + 0.25 * left + 0.5 * heights[i] + 0.25 * right
-            buffer[count + i] = bed[i]
+                (buffer + count).update(from: b.baseAddress!, count: count)
+            }
         }
     }
 
     private func invalidate(_ lower: Int, _ upper: Int) {
+        revision &+= 1
+
         if dirtyLower > dirtyUpper {
             dirtyLower = lower
             dirtyUpper = upper
@@ -333,8 +352,7 @@ final class SnowLayer {
     }
 
     private func updateBed() {
-        let radius = cornerRadius
-        let exponent = cornerExponent
+        let (radius, exponent) = corner
         let span = width
 
         bed = (0 ..< heights.count).map { i in
