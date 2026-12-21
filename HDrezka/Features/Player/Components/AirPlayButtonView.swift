@@ -20,7 +20,9 @@ struct AirPlayButtonView: NSViewRepresentable {
         return routePickerView
     }
 
-    func updateNSView(_: AVRoutePickerView, context _: Context) {}
+    func updateNSView(_ routePickerView: AVRoutePickerView, context _: Context) {
+        routePickerView.player = player
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onPress: onPress)

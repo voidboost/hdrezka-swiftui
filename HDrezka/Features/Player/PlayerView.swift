@@ -103,7 +103,7 @@ struct PlayerView: View {
         }
         .onDisappear {
             store.send(.disappeared)
-            engine.reset()
+            engine.tearDown()
 
             guard store.hideMainWindow,
                   let window = Windows.hdrezka.window

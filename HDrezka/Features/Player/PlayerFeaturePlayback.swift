@@ -7,10 +7,7 @@ extension PlayerFeature {
         guard let urls = state.movie.getClosestTo(quality: state.quality)?.compactMap(\.hls), !urls.isEmpty else {
             state.error = EquatableError(HDrezkaError.unknown)
 
-            return .merge(
-                .cancel(id: CancelID.engine),
-                perform { $0.reset() },
-            )
+            return stopEngine()
         }
 
         state.pendingSeek = seek
@@ -84,20 +81,22 @@ extension PlayerFeature {
     func switchTrack(to season: MovieSeason, _ episode: MovieEpisode, _ state: inout State) -> Effect<Action> {
         resetState(&state)
 
-        return .run { [engine, voiceActing = state.voiceActing, favs = state.favs] send in
-            await engine.reset()
+        return .merge(
+            .cancel(id: CancelID.engine),
+            .run { [engine, voiceActing = state.voiceActing, favs = state.favs] send in
+                await engine.reset()
 
-            let result = await Result { try await movieDetailsClient.getMovieVideo(voiceActing: voiceActing, season: season, episode: episode, favs: favs) }
+                let result = await Result { try await movieDetailsClient.getMovieVideo(voiceActing: voiceActing, season: season, episode: episode, favs: favs) }
 
-            await send(.trackLoaded(season, episode, result))
-        }
-        .cancellable(id: CancelID.track, cancelInFlight: true)
+                await send(.trackLoaded(season, episode, result))
+            }
+            .cancellable(id: CancelID.track, cancelInFlight: true),
+        )
     }
 
     func resetState(_ state: inout State) {
         state.failedTrack = nil
         state.isReady = false
-        state.isPictureInPictureActive = false
         state.error = nil
         state.nextTimer = nil
         state.subtitlesOptions = []
@@ -127,6 +126,13 @@ extension PlayerFeature {
                 engine.play(rate: rate)
             }
         }
+    }
+
+    func stopEngine() -> Effect<Action> {
+        .merge(
+            .cancel(id: CancelID.engine),
+            perform { $0.reset() },
+        )
     }
 
     func perform(_ operation: @escaping @MainActor @Sendable (PlayerEngine) async -> Void) -> Effect<Action> {

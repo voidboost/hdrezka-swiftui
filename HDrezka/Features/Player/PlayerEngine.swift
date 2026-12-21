@@ -20,7 +20,7 @@ enum PlayerEvent {
 
     case time(Double)
     case positionTick(Double)
-    case status(AVPlayer.Status)
+    case status(AVPlayerItem.Status)
     case timeControlStatus(AVPlayer.TimeControlStatus)
     case isMuted(Bool)
     case volume(Float)
@@ -92,15 +92,19 @@ final class PlayerEngine {
     func load(_ configuration: Configuration) -> AsyncStream<PlayerEvent> {
         reset()
 
+        if player?.status == .failed {
+            discardPlayer()
+        }
+
         let (stream, continuation) = AsyncStream.makeStream(of: PlayerEvent.self)
 
-        guard let player = CustomAVPlayer(urls: configuration.urls, subtitles: configuration.subtitles),
-              let currentItem = player.currentItem
-        else {
+        guard let currentItem = CustomAVPlayerItem(urls: configuration.urls, subtitles: configuration.subtitles) else {
             continuation.finish()
 
             return stream
         }
+
+        let player = player ?? makePlayer()
 
         self.continuation = continuation
 
@@ -115,7 +119,7 @@ final class PlayerEngine {
         routeDetector.isRouteDetectionEnabled = true
 
         glowRenderer.onFrame = { [weak self] frame in
-            guard let self, isAmbientLightVisible, playerLayer.player != nil else { return }
+            guard let self, isAmbientLightVisible, self.player?.currentItem != nil else { return }
 
             if glow == nil {
                 withAnimation(.easeInOut(duration: 0.3)) {
@@ -132,7 +136,7 @@ final class PlayerEngine {
             }
         }
 
-        observe(player.publisher(for: \.status)) { $0.yield(.status($1)) }
+        observe(currentItem.publisher(for: \.status)) { $0.yield(.status($1)) }
 
         observe(player.publisher(for: \.timeControlStatus)) { [weak self] continuation, status in
             self?.nowPlayingInfoCenter.playbackState = status == .playing ? .playing : .paused
@@ -188,10 +192,7 @@ final class PlayerEngine {
 
         player.volume = configuration.volume
         player.isMuted = configuration.isMuted
-
-        playerLayer.player = player
-        let pipController = AVPictureInPictureController(playerLayer: playerLayer)
-        self.pipController = pipController
+        player.replaceCurrentItem(with: currentItem)
 
         if let pipController {
             observe(pipController.publisher(for: \.isPictureInPictureActive)) { continuation, isActive in
@@ -205,11 +206,12 @@ final class PlayerEngine {
             observe(pipController.publisher(for: \.isPictureInPicturePossible)) { $0.yield(.pictureInPicturePossible($1)) }
         }
 
-        withAnimation(.easeInOut) {
-            self.player = player
-        }
-
         return stream
+    }
+
+    func tearDown() {
+        reset()
+        discardPlayer()
     }
 
     func reset() {
@@ -245,20 +247,16 @@ final class PlayerEngine {
 
         routeDetector.isRouteDetectionEnabled = false
 
-        if let currentItem = playerLayer.player?.currentItem {
+        if let currentItem = player?.currentItem {
             for output in currentItem.outputs {
                 currentItem.remove(output)
             }
         }
 
-        pipController?.stopPictureInPicture()
-        playerLayer.player?.pause()
-        playerLayer.player?.replaceCurrentItem(with: nil)
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
 
         withAnimation(.easeInOut) {
-            pipController = nil
-            playerLayer.player = nil
-            player = nil
             glow = nil
         }
     }
@@ -397,6 +395,29 @@ final class PlayerEngine {
         } else {
             NSCursor.setHiddenUntilMouseMoves(true)
         }
+    }
+
+    private func makePlayer() -> AVPlayer {
+        let player = AVPlayer()
+        player.allowsExternalPlayback = true
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        player.audiovisualBackgroundPlaybackPolicy = .pauses
+
+        playerLayer.player = player
+        pipController = AVPictureInPictureController(playerLayer: playerLayer)
+
+        withAnimation(.easeInOut) {
+            self.player = player
+        }
+
+        return player
+    }
+
+    private func discardPlayer() {
+        pipController?.stopPictureInPicture()
+        pipController = nil
+        playerLayer.player = nil
+        player = nil
     }
 
     private func observe<P: Publisher>(_ publisher: P, _ handler: @escaping (AsyncStream<PlayerEvent>.Continuation, P.Output) -> Void) where P.Failure == Never {

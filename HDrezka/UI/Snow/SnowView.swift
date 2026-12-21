@@ -181,14 +181,20 @@ final class SnowMetalView: MTKView {
         guard let queue, let pipelines, simulation.width > 0 else { return }
 
         let now = CACurrentMediaTime()
-        let dt = lastTime > 0 ? Float(min(now - lastTime, 0.05)) : 1 / 60
+        let refreshRate = max(window?.screen?.maximumFramesPerSecond ?? 60, 1)
+        let vsync = 1 / Double(refreshRate)
+        let elapsed = lastTime > 0 ? now - lastTime : vsync
+        let dt = Float(min(max((elapsed / vsync).rounded(), 1) * vsync, 0.05))
         lastTime = now
 
         simulation.updateSurfaces(snowSurfaces, canvas: snowSurfaces?.canvas ?? .zero)
 
         let isChanged = simulation.step(dt: dt)
 
-        updateFrameRate()
+        if preferredFramesPerSecond != refreshRate {
+            preferredFramesPerSecond = refreshRate
+        }
+
         reserve(sprites: simulation.spriteCount, columns: simulation.columnCount)
 
         guard spriteBuffers.count == Self.framesInFlight, heightBuffers.count == Self.framesInFlight else { return }
@@ -330,22 +336,6 @@ final class SnowMetalView: MTKView {
         encoder.setFragmentBuffer(heights, offset: offset * MemoryLayout<Float>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SnowUniforms>.stride, index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    }
-
-    private func updateFrameRate() {
-        let fastest = window?.screen?.maximumFramesPerSecond ?? 60
-        let frameRate = switch simulation.pace {
-        case .calm:
-            30
-        case .lively:
-            min(60, fastest)
-        case .interactive:
-            fastest
-        }
-
-        if preferredFramesPerSecond != frameRate {
-            preferredFramesPerSecond = frameRate
-        }
     }
 
     private nonisolated static func completion(signaling semaphore: DispatchSemaphore) -> MTLCommandBufferHandler {

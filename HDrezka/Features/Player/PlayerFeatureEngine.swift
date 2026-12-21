@@ -105,9 +105,13 @@ extension PlayerFeature {
 
         case let .failed(error):
             resetState(&state)
+            state.isPictureInPictureActive = false
             state.error = EquatableError(error)
 
-            return perform { $0.reset() }
+            return .merge(
+                stopEngine(),
+                perform { $0.stopPictureInPicture() },
+            )
 
         case .didPlayToEnd:
             let isPictureInPictureActive = state.isPictureInPictureActive

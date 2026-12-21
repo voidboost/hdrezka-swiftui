@@ -77,12 +77,6 @@ final class SnowSimulation {
         var isEnabled = true
     }
 
-    enum Pace {
-        case calm
-        case lively
-        case interactive
-    }
-
     nonisolated static let columnWidth: Float = 2
     nonisolated static let headroom: Float = 22
 
@@ -129,7 +123,6 @@ final class SnowSimulation {
 
     private(set) var width: Float = 0
     private(set) var height: Float = 0
-    private(set) var pace = Pace.calm
 
     private let ground: SnowLayer
     private var ledges: [ObjectIdentifier: SnowLayer] = [:]
@@ -268,14 +261,6 @@ final class SnowSimulation {
         for layer in layers {
             layer.refreshTop()
             layer.previousBaseY = layer.origin.y
-        }
-
-        if gust != nil {
-            pace = .interactive
-        } else if grains.count > 24 {
-            pace = .lively
-        } else {
-            pace = .calm
         }
 
         let isGroundChanged = ground.revision != groundRevision

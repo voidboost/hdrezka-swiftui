@@ -47,8 +47,35 @@ final class SnowLedge {
     @ObservationIgnored var surface: SnowSurface?
     @ObservationIgnored var screen: UUID?
     @ObservationIgnored weak var view: SnowLedgeView?
+    @ObservationIgnored private weak var owner: SnowSurfaces?
+    @ObservationIgnored private var isAppeared = false
 
     var size: CGSize = .zero
+
+    func appear(in surfaces: SnowSurfaces?, screen: UUID?) {
+        isAppeared = true
+        attach(to: surfaces, screen: screen)
+    }
+
+    func disappear() {
+        isAppeared = false
+        detach()
+    }
+
+    func attach(to surfaces: SnowSurfaces?, screen: UUID?) {
+        detach()
+
+        guard isAppeared, let surfaces else { return }
+
+        self.screen = screen
+        owner = surfaces
+        surfaces.insert(self)
+    }
+
+    private func detach() {
+        owner?.remove(self)
+        owner = nil
+    }
 }
 
 @MainActor
@@ -207,46 +234,46 @@ private struct SnowSurfaceModifier: ViewModifier {
     @State private var ledge = SnowLedge()
 
     func body(content: Content) -> some View {
-        if let snowSurfaces {
-            content
-                .onGeometryChange(for: SnowSurface.self) { proxy in
-                    let frame = proxy.frame(in: .global)
-                    var clip = frame.insetBy(dx: -100_000, dy: -100_000)
+        content
+            .onGeometryChange(for: SnowSurface.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                var clip = frame.insetBy(dx: -100_000, dy: -100_000)
 
-                    if let bounds = proxy.bounds(of: .scrollView(axis: .horizontal)) {
-                        clip.origin.x = frame.minX + bounds.minX
-                        clip.size.width = bounds.width
-                    }
-
-                    if let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) {
-                        clip.origin.y = frame.minY + bounds.minY
-                        clip.size.height = bounds.height
-                    }
-
-                    return SnowSurface(frame: frame, clip: clip, cornerRadius: shape.cornerRadius(in: frame.size), cornerExponent: shape.cornerExponent)
-                } action: { surface in
-                    ledge.surface = surface
-
-                    if ledge.size != surface.frame.size {
-                        ledge.size = surface.frame.size
-                    }
+                if let bounds = proxy.bounds(of: .scrollView(axis: .horizontal)) {
+                    clip.origin.x = frame.minX + bounds.minX
+                    clip.size.width = bounds.width
                 }
-                .overlay(alignment: .top) {
+
+                if let bounds = proxy.bounds(of: .scrollView(axis: .vertical)) {
+                    clip.origin.y = frame.minY + bounds.minY
+                    clip.size.height = bounds.height
+                }
+
+                return SnowSurface(frame: frame, clip: clip, cornerRadius: shape.cornerRadius(in: frame.size), cornerExponent: shape.cornerExponent)
+            } action: { surface in
+                ledge.surface = surface
+
+                if ledge.size != surface.frame.size {
+                    ledge.size = surface.frame.size
+                }
+            }
+            .overlay(alignment: .top) {
+                if snowSurfaces != nil {
                     SnowLedgeRepresentable(ledge: ledge, shape: shape)
                         .frame(height: Self.headroom + shape.cornerRadius(in: ledge.size))
                         .offset(y: -Self.headroom)
                         .allowsHitTesting(false)
                 }
-                .onAppear {
-                    ledge.screen = snowScreen
-                    snowSurfaces.insert(ledge)
-                }
-                .onDisappear {
-                    snowSurfaces.remove(ledge)
-                }
-        } else {
-            content
-        }
+            }
+            .onAppear {
+                ledge.appear(in: snowSurfaces, screen: snowScreen)
+            }
+            .onDisappear {
+                ledge.disappear()
+            }
+            .onChange(of: snowSurfaces.map(ObjectIdentifier.init)) {
+                ledge.attach(to: snowSurfaces, screen: snowScreen)
+            }
     }
 }
 

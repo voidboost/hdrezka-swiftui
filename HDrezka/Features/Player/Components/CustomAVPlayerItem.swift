@@ -4,7 +4,7 @@ import Defaults
 import Dependencies
 import Foundation
 
-class CustomAVPlayer: AVPlayer {
+final class CustomAVPlayerItem: AVPlayerItem {
     private let loader: PlaylistResourceLoader
 
     init?(urls: [URL], subtitles: [MovieSubtitles]) {
@@ -12,21 +12,16 @@ class CustomAVPlayer: AVPlayer {
             return nil
         }
 
-        loader = PlaylistResourceLoader(urls: urls, subtitles: subtitles)
-
-        super.init()
+        let loader = PlaylistResourceLoader(urls: urls, subtitles: subtitles)
 
         let asset = AVURLAsset(url: customURL)
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
 
-        let playerItem = AVPlayerItem(asset: asset)
-        playerItem.allowedAudioSpatializationFormats = Defaults[.spatialAudio].format
+        self.loader = loader
 
-        allowsExternalPlayback = true
-        preventsDisplaySleepDuringVideoPlayback = true
-        audiovisualBackgroundPlaybackPolicy = .pauses
+        super.init(asset: asset, automaticallyLoadedAssetKeys: nil)
 
-        replaceCurrentItem(with: playerItem)
+        allowedAudioSpatializationFormats = Defaults[.spatialAudio].format
     }
 }
 
