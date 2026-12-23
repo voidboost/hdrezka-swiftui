@@ -79,7 +79,7 @@ final class PlayerEngine {
     @ObservationIgnored private let remoteCommandCenter = MPRemoteCommandCenter.shared()
     @ObservationIgnored private let routeDetector = AVRouteDetector()
     @ObservationIgnored private let glowRenderer = GlowRenderer()
-    @ObservationIgnored private(set) var pipController: AVPictureInPictureController?
+    @ObservationIgnored private var pictureInPicture: PictureInPictureSession?
 
     @ObservationIgnored private var continuation: AsyncStream<PlayerEvent>.Continuation?
     @ObservationIgnored private var observations: [Task<Void, Never>] = []
@@ -381,6 +381,10 @@ final class PlayerEngine {
         }
     }
 
+    var pipController: AVPictureInPictureController? {
+        pictureInPicture?.controller
+    }
+
     func startPictureInPicture() {
         pipController?.startPictureInPicture()
     }
@@ -404,7 +408,7 @@ final class PlayerEngine {
         player.audiovisualBackgroundPlaybackPolicy = .pauses
 
         playerLayer.player = player
-        pipController = AVPictureInPictureController(playerLayer: playerLayer)
+        pictureInPicture = PictureInPictureSession(playerLayer: playerLayer)
 
         withAnimation(.easeInOut) {
             self.player = player
@@ -414,8 +418,8 @@ final class PlayerEngine {
     }
 
     private func discardPlayer() {
-        pipController?.stopPictureInPicture()
-        pipController = nil
+        pictureInPicture?.stop()
+        pictureInPicture = nil
         playerLayer.player = nil
         player = nil
     }
@@ -583,5 +587,72 @@ final class PlayerEngine {
 
     private nonisolated static func artwork(_ image: NSImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+}
+
+@MainActor
+private final class PictureInPictureSession: NSObject, AVPictureInPictureControllerDelegate {
+    private static var presented: Set<PictureInPictureSession> = []
+
+    let controller: AVPictureInPictureController
+
+    private var isStopRequested = false
+
+    init?(playerLayer: AVPlayerLayer) {
+        guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return nil }
+
+        self.controller = controller
+
+        super.init()
+
+        controller.delegate = self
+    }
+
+    func stop() {
+        isStopRequested = true
+
+        if controller.isPictureInPictureActive {
+            controller.stopPictureInPicture()
+        }
+    }
+
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_: AVPictureInPictureController) {
+        onMain {
+            _ = Self.presented.insert(self)
+        }
+    }
+
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_: AVPictureInPictureController) {
+        onMain {
+            if self.isStopRequested {
+                self.controller.stopPictureInPicture()
+            }
+        }
+    }
+
+    nonisolated func pictureInPictureController(_: AVPictureInPictureController, failedToStartPictureInPictureWithError _: any Error) {
+        onMain {
+            self.dismissed()
+        }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
+        onMain {
+            self.dismissed()
+        }
+    }
+
+    private nonisolated func onMain(_ body: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(body)
+        } else {
+            Task { @MainActor in body() }
+        }
+    }
+
+    private func dismissed() {
+        Task { @MainActor in
+            Self.presented.remove(self)
+        }
     }
 }
