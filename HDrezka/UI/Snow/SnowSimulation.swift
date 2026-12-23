@@ -50,6 +50,28 @@ private struct Mote {
     var life: Float
 }
 
+private struct Powder {
+    var position: SIMD2<Float>
+    var velocity: SIMD2<Float>
+    let size: Float
+    let alpha: Float
+    let soft: Float
+    var age: Float = 0
+    let life: Float
+    var phase: Float
+}
+
+@inline(__always)
+private func sines(_ angles: SIMD4<Float>) -> SIMD4<Float> {
+    let halves = (angles * (1 / .pi)).rounded(.toNearestOrEven)
+    let x = angles - halves * .pi
+    let over = halves - 2 * (halves * 0.5).rounded(.down)
+    let q = x * x
+    let high = q * (q * (q * 2.7557319e-6 - 1.9841270e-4) + 8.3333333e-3)
+
+    return x * (1 + q * (high - 0.16666667)) * (1 - 2 * over)
+}
+
 private struct RandomSource {
     private var state = UInt64.random(in: 1 ... UInt64.max)
 
@@ -95,6 +117,9 @@ final class SnowSimulation {
     private let grainDrag: Float = 0.8
     private let maxGrains = 12000
     private let maxMotes = 1500
+    private let maxPowder = 900
+    private let powderAtOnce = 40
+    private let powderShare: Float = 0.22
     private let phaseWrap: Float = 20 * .pi
     private let gustSweep: Float = 0.6
     private let gustLength: Float = 2.2
@@ -133,11 +158,14 @@ final class SnowSimulation {
     private var flakes: [Flake] = []
     private var grains: [Grain] = []
     private var motes: [Mote] = []
+    private var powder: [Powder] = []
+    private var powderLeft = 0
     private var targetFlakes = 0
     private var airborne = 0
     private var wind = SIMD2<Float>(repeating: 0)
     private var groundRevision = -1
     private var random = RandomSource()
+    private var powderRandom = RandomSource()
     private var clock: Double = 0
     private var gust: (start: Double, direction: Float)?
 
@@ -152,14 +180,15 @@ final class SnowSimulation {
             phases: (seed.range(0, 2 * .pi), seed.range(0, 2 * .pi)),
         )
         layers = [ground]
+        powderLeft = powderAtOnce
     }
 
     var isIdle: Bool {
-        targetFlakes == 0 && gust == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && layers.allSatisfy { $0.top <= 0.05 }
+        targetFlakes == 0 && gust == nil && flakes.isEmpty && grains.isEmpty && motes.isEmpty && powder.isEmpty && layers.allSatisfy { $0.top <= 0.05 }
     }
 
     var spriteCount: Int {
-        flakes.count + grains.count + motes.count
+        flakes.count + grains.count + motes.count + powder.count
     }
 
     var columnCount: Int {
@@ -255,6 +284,7 @@ final class SnowSimulation {
         advanceFlakes(dt: dt)
         advanceGrains(dt: dt)
         advanceMotes(dt: dt)
+        advancePowder(dt: dt)
         settle(dt: dt)
         spawnFlakes()
 
@@ -286,6 +316,20 @@ final class SnowSimulation {
                 alpha: (grain.lump > 0 ? 0.97 : grain.blown ? 0.8 : 0.95) * opacity,
                 soft: grain.lump > 0 ? 0.2 : 0.3,
                 lump: grain.lump,
+            )
+            count += 1
+        }
+
+        for piece in powder where count < capacity {
+            let t = piece.age / piece.life
+            let fade = min(1, piece.age / 0.04) * (1 - t) * (1 - t * t)
+
+            buffer[count] = SnowSprite(
+                position: piece.position,
+                velocity: piece.velocity,
+                size: piece.size * (1 + piece.soft * t),
+                alpha: piece.alpha * fade * opacity,
+                soft: piece.soft,
             )
             count += 1
         }
@@ -330,6 +374,7 @@ final class SnowSimulation {
     }
 
     private func shed(_ ledge: SnowLayer, share: Float, velocity: SIMD2<Float>) {
+        let spare = powderLeft
         var start = 0
 
         while start < ledge.count {
@@ -345,6 +390,22 @@ final class SnowSimulation {
                 lowest = min(lowest, ledge.floor(i) + h * (1 - share))
                 highest = max(highest, ledge.floor(i) + h)
             }
+
+            if area > 0 {
+                let most = Float(powderAtOnce * 3 * (end - start)) / Float(ledge.count)
+
+                powderLeft = powderAtOnce
+                dust(
+                    area * 0.6,
+                    at: SIMD2((ledge.centerX(start) + ledge.centerX(end - 1)) / 2, lowest),
+                    velocity: velocity + SIMD2(0, -420),
+                    spread: SIMD2(Float(end - start) * columnWidth / 2, highest - lowest),
+                    force: 0.8,
+                    most: most,
+                )
+            }
+
+            powderLeft = 0
 
             let cohesion = area > 14 ? random.range(0.4, 0.7) : 0
 
@@ -374,6 +435,8 @@ final class SnowSimulation {
 
             start = end
         }
+
+        powderLeft = spare
     }
 
     private func throwLump(_ area: Float, at position: SIMD2<Float>, velocity: SIMD2<Float>) {
@@ -408,6 +471,8 @@ final class SnowSimulation {
 
         let surface = layer.index(at: lump.position.x).map { layer.surface($0) } ?? lump.position.y
 
+        dust(lump.area * 0.5, at: SIMD2(lump.position.x, surface), velocity: SIMD2(lump.velocity.x * 0.3, impact * 0.25), spread: SIMD2(lump.size * 0.6, 3), force: force)
+
         release(
             crumbs,
             at: SIMD2(lump.position.x, surface + 1),
@@ -438,6 +503,8 @@ final class SnowSimulation {
 
     private func release(_ area: Float, at position: SIMD2<Float>, velocity: SIMD2<Float>, spread: SIMD2<Float> = SIMD2(1, 1), scatter: Float = 0) {
         guard area > 0.02 else { return }
+
+        dust(area, at: position, velocity: velocity, spread: spread)
 
         let room = maxGrains - grains.count
 
@@ -553,8 +620,9 @@ final class SnowSimulation {
                 flake.phase -= phaseWrap
             }
 
-            let sway = (cos(flake.phase) + 0.3 * cos(flake.phase * 2.3)) * flake.swayAmount
-            let flutter = 1 + 0.12 * sin(flake.phase * 1.3)
+            let waves = sines(SIMD4(flake.phase + .pi / 2, flake.phase * 2.3 + .pi / 2, flake.phase * 1.3, 0))
+            let sway = (waves.x + 0.3 * waves.y) * flake.swayAmount
+            let flutter = 1 + 0.12 * waves.z
             let previousY = flake.position.y
 
             flake.position.x += (flake.velocity.x + sway) * dt
@@ -624,6 +692,79 @@ final class SnowSimulation {
                 removeGrain(i)
             } else {
                 grains[i] = grain
+            }
+
+            i -= 1
+        }
+    }
+
+    private func dust(_ area: Float, at position: SIMD2<Float>, velocity: SIMD2<Float>, spread: SIMD2<Float> = SIMD2(2, 2), force: Float? = nil, most: Float = 10) {
+        let speed = simd_length(velocity)
+        let room = 1 - Float(powder.count) / Float(maxPowder)
+        let expected = min(area * powderShare * (force ?? smoothstep(50, 340, speed)), most) * room
+
+        guard expected > 0, powderLeft > 0, powder.count < maxPowder else { return }
+
+        let count = min(Int(expected + powderRandom.next()), powderLeft, maxPowder - powder.count)
+
+        guard count > 0 else { return }
+
+        powderLeft -= count
+
+        let thrown = speed > 900 ? velocity * (900 / speed) : velocity
+        let flung = min(speed, 900)
+
+        for _ in 0 ..< count {
+            let haze = powderRandom.next() < 0.08
+            let fine = powderRandom.next()
+            let angle = powderRandom.range(0, 2 * .pi)
+            let burst = (24 + flung * 0.26) * powderRandom.next().squareRoot()
+
+            powder.append(
+                Powder(
+                    position: position + SIMD2(powderRandom.range(-spread.x, spread.x), powderRandom.range(0, spread.y)),
+                    velocity: thrown * powderRandom.range(0.1, 1) + SIMD2(cos(angle), sin(angle) * 0.8 + 0.45) * burst,
+                    size: haze ? powderRandom.range(12, 30) : 1.4 + 2.6 * fine * fine * fine,
+                    alpha: haze ? powderRandom.range(0.07, 0.15) : powderRandom.range(0.6, 1),
+                    soft: haze ? 1 : 0.35,
+                    life: haze ? powderRandom.range(0.6, 1.3) : powderRandom.range(0.6, 1.8),
+                    phase: powderRandom.range(0, 2 * .pi),
+                ),
+            )
+        }
+    }
+
+    private func advancePowder(dt: Float) {
+        powderLeft = powderAtOnce
+
+        guard !powder.isEmpty else { return }
+
+        let drift = breeze()
+        let lift = fallScale()
+        var i = powder.count - 1
+
+        while i >= 0 {
+            var piece = powder[i]
+            piece.age += dt
+
+            if piece.age >= piece.life {
+                powder.swapAt(i, powder.count - 1)
+                powder.removeLast()
+            } else {
+                let hold = min(1, dt * (6.5 - min(piece.size, 4)))
+
+                piece.phase += 3.1 * dt
+
+                if piece.phase > .pi {
+                    piece.phase -= 2 * .pi
+                }
+
+                let wave = piece.phase * (.pi - abs(piece.phase)) * 0.405
+                let resting = SIMD2(drift + 26 * wave, -(14 + 13 * min(piece.size, 4)) * lift)
+
+                piece.velocity += (resting - piece.velocity) * hold
+                piece.position += piece.velocity * dt
+                powder[i] = piece
             }
 
             i -= 1
