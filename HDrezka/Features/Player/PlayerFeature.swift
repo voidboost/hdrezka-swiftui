@@ -105,7 +105,7 @@ struct PlayerFeature {
         }
 
         var isAmbientLightVisible: Bool {
-            ambientLight && videoGravity == .fit && !isPictureInPictureActive
+            Const.supportsCustomShaders && ambientLight && videoGravity == .fit && !isPictureInPictureActive
         }
 
         var trackCommandMode: PlayerEngine.TrackCommandMode {

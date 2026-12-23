@@ -118,12 +118,14 @@ struct BottomControlsView: View {
                         }
                         .pickerStyle(.menu)
 
-                        Picker("key.ambient_light", systemImage: "light.panel", selection: $ambientLight) {
-                            Text("key.on").tag(true)
+                        if Const.supportsCustomShaders {
+                            Picker("key.ambient_light", systemImage: "light.panel", selection: $ambientLight) {
+                                Text("key.on").tag(true)
 
-                            Text("key.off").tag(false)
+                                Text("key.off").tag(false)
+                            }
+                            .pickerStyle(.menu)
                         }
-                        .pickerStyle(.menu)
 
                         Picker("key.speed", systemImage: "gauge.with.needle", selection: $rate) {
                             ForEach(PlayerEngine.rates, id: \.self) { value in

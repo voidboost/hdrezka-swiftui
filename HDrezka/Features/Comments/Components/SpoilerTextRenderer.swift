@@ -96,7 +96,11 @@ struct SpoilerTextRenderer: TextRenderer {
 
             var context = context
             context.opacity = opacity
-            context.addFilter(.colorShader(shader))
+
+            if Const.supportsCustomShaders {
+                context.addFilter(.colorShader(shader))
+            }
+
             context.fill(path, with: .foreground)
         }
     }

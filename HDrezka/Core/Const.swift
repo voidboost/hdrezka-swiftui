@@ -2,6 +2,7 @@ import Alamofire
 import Defaults
 import Dependencies
 import Foundation
+import Metal
 import SwiftUI
 
 class Const {
@@ -24,6 +25,8 @@ class Const {
     static let token = UUID().uuidString
 
     static let lastHdrezkaAppVersion = "2.2.2"
+
+    static let supportsCustomShaders = MTLCreateSystemDefaultDevice()?.supportsFamily(.metal3) ?? false
 
     static let premiumGradient = LinearGradient(colors: [
         .init(red: 222.0 / 255.0, green: 21.0 / 255.0, blue: 226.0 / 255.0),
